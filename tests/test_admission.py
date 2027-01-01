@@ -194,3 +194,29 @@ class AdmissionTests(unittest.TestCase):
         self.add("paper", "pdf", synthetic_pdf("Synthetic record"), "causal")
         build(self.file, self.dest)
         self.assertEqual(next(samples(self.dest, "causal"))["text"].strip(), "Synthetic record")
+
+    def test_corrected_note_preserves_history_without_spurious_alignment(self):
+        photo = "data:image/png;base64," + base64.b64encode(_png()).decode()
+        export = self.root / "file.json"
+        export.write_bytes(encode({"schema": "workbench.v1", "book": {"steps": {}, "parts": [
+            {"note": "right", "at": "2027-01-01T10:00:00Z", "photo": photo,
+             "corrections": [{"note": "left", "details": "private"}]}
+        ]}}))
+        result = adapt(export, self.root / "review", consent=True, group="test", include_media=True,
+                       license="authored", origin="synthetic")
+        build(result["release"], self.dest)
+        review = inspect(self.dest)
+        self.assertTrue(all(s["source_uri"].endswith("#/book/parts/0") for s in review["sources"].values()))
+        self.assertFalse(any("alignment" in table for table in review["rows"]))
+        row = next(samples(self.dest, "causal", split=next(iter(review["splits"]))))
+        self.assertEqual(decode(row["text"]), {"original": "right", "corrections": ["left"]})
+
+    def test_separate_provenance(self):
+        self.add("fixture", "text", b"Synthetic fixture", "causal")
+        self.add("guess", "text", b"Model proposal", "causal", origin="inferred")
+        build(self.file, self.dest)
+        self.assertEqual([r["source_id"] for r in samples(self.dest, "causal", origin="synthetic")],
+                         ["fixture"])
+        from robotics_teacher import export_model_data
+        with self.assertRaisesRegex(ValueError, "one origin"):
+            export_model_data(self.dest, self.root / "training")

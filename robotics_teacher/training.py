@@ -66,6 +66,11 @@ def export_svm(bundle, destination, *, split="train", expected_index=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     table = f"{split}/posttraining/behavior_cloning.jsonl"
     rows = samples(bundle, "behavior_cloning", split=split, expected_sha256=expected_index)
+    index = local(Path(bundle), "index.json").read_bytes()
+    ledger = decode(index)["sources"]
+    origins = {s.get("origin", "unspecified") for s in ledger.values()
+               if s["split"] == split and "behavior_cloning" in s["methods"]}
+    require(len(origins) == 1, "project one origin per LIBSVM export")
     length = width = count = 0
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp) / "projection.svm"
@@ -81,8 +86,7 @@ def export_svm(bundle, destination, *, split="train", expected_index=None):
                                                 expected_index=expected_index)) == count, "size mismatch")
         with stage.open("rb") as source, target.open("xb") as out:
             shutil.copyfileobj(source, out)
-    index = local(Path(bundle), "index.json").read_bytes()
-    return {"schema": "robotics-teacher/libsvm-v1", "sha256": pin, "records": count,
+    return {"schema": "robotics-teacher/libsvm-v1", "origin": origins.pop(), "sha256": pin, "records": count,
             "features": width, "targets": 1, "table": table,
             "index_sha256": digest(index), "table_sha256": decode(index)["files"][table]}
 

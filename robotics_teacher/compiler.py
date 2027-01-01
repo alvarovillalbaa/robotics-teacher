@@ -284,11 +284,13 @@ def export_model_data(directory, destination):
     root = Path(directory)
     verify(root)
     sources = decode(local(root, "index.json").read_bytes())["sources"]
-    result = []
+    result, origins = [], set()
     for line in local(root, "train/pretraining/causal.jsonl").read_bytes().splitlines():
         row = decode(line)
         key = row["source_id"]
         source = sources[key]
+        origins.add(source.get("origin", "unspecified"))
+        require(len(origins) == 1, "project one origin per model-data export")
         result.append(encode({"record_id": f"{key}:{row['ordinal']}", "group_id": source["group"],
                               "source_uri": source["source_uri"], "source_revision": source["sha256"],
                               "text": row["text"], "license": source["license"]}))
@@ -299,14 +301,18 @@ def export_model_data(directory, destination):
     return {"records": len(result), "sha256": digest(data)}
 
 
-def samples(directory, method, *, split="train", phase=None, expected_sha256=None):
+def samples(directory, method, *, split="train", phase=None, origin=None, expected_sha256=None):
     """Yield one verified view. A caller must explicitly request evaluation data."""
     require(split in SPLITS and method in PHASE, "unknown view")
     root = Path(directory)
     verify(root, expected_sha256)
     phase = PHASE[method] if phase is None else phase
     require(phase in RECIPES[method].phases, "unknown phase")
+    require(origin is None or origin in ORIGINS, "unknown origin")
     table = local(root, f"{split}/{phase}/{method}.jsonl")
+    sources = decode(local(root, "index.json").read_bytes())["sources"]
     with table.open("rb") as stream:
         for line in stream:
-            yield decode(line)
+            row = decode(line)
+            if origin is None or sources[row["source_id"]].get("origin", "unspecified") == origin:
+                yield row

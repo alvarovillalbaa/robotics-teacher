@@ -15,8 +15,10 @@ ADMISSION_ERRORS = (ValueError, KeyError, TypeError, OSError, EOFError, Overflow
 
 
 def _summary(sources, rows, rejected):
-    modalities = Counter()
-    for entry in sources.values():
+    modalities, needs_decoder = Counter(), []
+    for key, entry in sources.items():
+        if entry.get("decoded") is False or entry.get("attachment_kind") or "frames" in entry:
+            needs_decoder.append(key)
         modalities[entry["kind"]] += 1
         if entry.get("attachment_kind"):
             modalities[entry["attachment_kind"]] += 1
@@ -25,6 +27,7 @@ def _summary(sources, rows, rejected):
         "accepted": len(sources),
         "decoded": sum(s.get("decoded") is True for s in sources.values()),
         "modalities": dict(modalities),
+        "requires_media_decoder": needs_decoder,
         "licenses": dict(Counter(s["license"] for s in sources.values())),
         "splits": dict(Counter(s["split"] for s in sources.values())),
         "origins": dict(Counter(s.get("origin", "unspecified") for s in sources.values())),

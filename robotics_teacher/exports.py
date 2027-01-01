@@ -13,6 +13,7 @@ from .common import decode, digest, encode, finite, identifier, require, string
 FORMATS = {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
     "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg",
+    "audio/aac": "aac", "audio/x-m4a": "m4a",
     "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav",
 }
 
@@ -36,7 +37,7 @@ def _entries(payload):
         require(type(entry) is dict, "expected a memory record")
         string(entry.get("text"), "memory text")
         string(entry.get("id"), "memory id")
-        yield "record", entry, "text", "occurredAt"
+        yield "record", entry, "text", "occurredAt", "/record"
     elif schema == "workbench.v1":
         book = payload.get("book")
         require(type(book) is dict and type(book.get("steps")) is dict
@@ -45,10 +46,10 @@ def _entries(payload):
             require(re.fullmatch(r"[0-9]{1,6}", key) and type(attempts) is list, "invalid step")
             for number, item in enumerate(attempts):
                 require(type(item) is dict and item.get("status") in ("ok", "unknown"), "invalid status")
-                yield f"step-{key}-{number}", item, "note", "at"
+                yield f"step-{key}-{number}", item, "note", "at", f"/book/steps/{key}/{number}"
         for number, item in enumerate(book["parts"]):
             require(type(item) is dict, "invalid part")
-            yield f"part-{number}", item, "note", "at"
+            yield f"part-{number}", item, "note", "at", f"/book/parts/{number}"
     else:
         raise ValueError("expected memory/v1 or workbench.v1")
 
@@ -82,11 +83,11 @@ def adapt(source, destination, *, consent, license, group, include_media=False, 
     def declare(key, kind, value, methods, **extras):
         sources.append({"id": key, "kind": kind, "methods": methods, "group": group,
                         "consent": True, "license": license, "origin": origin, "parent_sha256": fingerprint,
-                        "source_uri": f"{label}:{fingerprint}#{key}",
+                        "source_uri": f"{label}:{fingerprint}#{pointer}",
                         **store(key + ".json", encode(value)), **extras})
 
     try:
-        for slot, item, note_key, date_key in _entries(payload):
+        for slot, item, note_key, date_key, pointer in _entries(payload):
             stamp = string(item.get(date_key), "event time")
             when = datetime.fromisoformat(stamp)
             require(when.tzinfo is not None and when.utcoffset().total_seconds() == 0,
@@ -95,6 +96,14 @@ def adapt(source, destination, *, consent, license, group, include_media=False, 
             require(text is None or isinstance(text, str), "invalid observation")
             note = text if text and text.strip() else None
             prefix = fingerprint[:16] + "-" + slot
+            corrections = item.get("corrections", []) if slot.startswith("part-") else []
+            require(type(corrections) is list and all(type(c) is dict for c in corrections),
+                    "invalid correction history")
+            if corrections:
+                # A superseded observation is not a label for either image.
+                revisions = [string(c.get("note"), "correction", 12000) for c in corrections]
+                declare(prefix + "-history", "json", {"original": note, "corrections": revisions}, ["causal"])
+                note = None
             emitted = False
             fields = ("photo", "audio") if label == "memory/v1" else ("photo", "photoAfter")
             for field in fields:
