@@ -24,7 +24,7 @@ def frames(row):
 
 def links_for(record):
     """Fingerprint observations and prompts across task views before publication."""
-    key = {k: v for k, v in record.items() if k not in ("document", "offset", "step", "ordinal", "source_id")}
+    key = {k: v for k, v in record.items() if k not in ("document", "offset", "step", "ordinal", "source_id", "source_row")}
     yield "example", digest(encode(key))
     if "asset" in record:
         yield "asset", record["asset"]["sha256"]

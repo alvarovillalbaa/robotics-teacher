@@ -10,6 +10,7 @@ from .common import decode, digest, encode, identifier, local, pinned, require, 
 from .contracts import Candidate, RECIPES, PHASE, ORIGINS, TextAdapter, placements
 from .splits import SPLITS, split_for, frames, links_for, source_links, check_links
 from .timeline import timeline
+from .records import records
 
 
 TEXT = ("text", "code", "docx", "pdf", "toml", "csv", "tsv", "json", "jsonl")
@@ -55,6 +56,8 @@ def _adapt(root, out, source, raw, extra):
     kind, allowed = source["kind"], source["methods"]
     if kind in TEXT:
         yield from adapters.text_rows(adapters.documents(kind, raw))
+    elif kind == "records":
+        yield from records(raw, source)
     elif kind == "timeline":
         yield from timeline(raw, source)
     elif kind == "signals":
@@ -122,7 +125,7 @@ def _compile(manifest, out, extra, *, selection=None):
     sources, licenses = cfg["sources"], cfg["approved_licenses"]
     if selection is not None:
         sources = [src for src in sources if src["id"] == selection]
-    builtin = set(TEXT) | set(MEDIA) | set(ANNOTATED) | {"signals", "timeline", "wearable"}
+    builtin = set(TEXT) | set(MEDIA) | set(ANNOTATED) | {"signals", "timeline", "wearable", "records"}
     require(not builtin.intersection(extra), "cannot replace a built-in adapter")
     owners, ledger, counts = {}, {}, defaultdict(int)
     total_bytes = 0
@@ -138,6 +141,7 @@ def _compile(manifest, out, extra, *, selection=None):
         require("frames" not in src or kind == "episode", "unrelated frames")
         require("attachment" not in src or kind == "wearable", "unrelated attachment")
         require("annotations" not in src or kind in MEDIA, "unrelated annotations")
+        require("projection" not in src or kind == "records", "unrelated projection")
         methods = src.get("methods")
         require(type(methods) is list and methods and all(type(m) is str and m in PHASE for m in methods)
                 and len(set(methods)) == len(methods), f"invalid method release: {name}")

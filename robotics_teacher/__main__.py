@@ -11,7 +11,7 @@ from .evaluation import evaluate, TEST_SEED
 from .exports import adapt
 from .contracts import ORIGINS
 from .showcase import showcase
-from .training import export_svm
+from .training import export_svm, export_chat
 from .splits import SPLITS
 from .tour import tour
 from .versions import compare
@@ -34,6 +34,12 @@ def main():
     exercise = commands.add_parser("showcase", help="run a deterministic CPU training and holdout demo")
     exercise.add_argument("--output", type=Path, help="keep demo files in a new directory")
     exercise.add_argument("--pdf", action="store_true", help="also exercise the optional pdf extra")
+    chat = commands.add_parser("export-chat", help="round-trip role/content messages to chat JSONL")
+    chat.add_argument("bundle", type=Path)
+    chat.add_argument("destination", type=Path)
+    chat.add_argument("--split", choices=SPLITS, default="train")
+    chat.add_argument("--phase", choices=("midtraining", "posttraining"), default="posttraining")
+    chat.add_argument("--expected-sha256")
     projection = commands.add_parser("export-svm", help="verified LIBSVM regression export of one BC split")
     projection.add_argument("bundle", type=Path)
     projection.add_argument("destination", type=Path)
@@ -77,6 +83,9 @@ def main():
             result = evaluate(args.output, test_seed=args.test_seed)
         elif args.action == "showcase":
             result = showcase(args.output, pdf=args.pdf)
+        elif args.action == "export-chat":
+            result = export_chat(args.bundle, args.destination, split=args.split, phase=args.phase,
+                                 expected_index=args.expected_sha256)
         elif args.action == "export-svm":
             result = export_svm(args.bundle, args.destination, split=args.split, expected_index=args.expected_sha256)
         elif args.action == "adapt":

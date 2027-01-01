@@ -119,3 +119,39 @@ def mse(rows, weights):
                for x, y in rows) / len(rows)
     require(math.isfinite(loss), "training diverged")
     return loss
+
+
+def export_chat(bundle, destination, *, split="train", phase="posttraining", expected_index=None):
+    """Emit the role/content subset accepted by common chat-template trainers."""
+    from .common import encode
+    from .compiler import verify
+    root = Path(bundle)
+    pin = verify(root, expected_index)["index_sha256"]
+    index = decode(local(root, "index.json").read_bytes())
+    rows = samples(root, "sft", split=split, phase=phase, expected_sha256=pin)
+    target = Path(destination)
+    require(not target.exists() and not target.is_symlink(), "destination exists")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    count, origins = 0, set()
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp) / "chat.jsonl"
+        with stage.open("wb") as stream:
+            for row in rows:
+                origins.add(index["sources"][row["source_id"]].get("origin", "unspecified"))
+                require(len(origins) == 1, "project one origin per chat export")
+                messages = row["messages"]
+                require(all(message.keys() == {"role", "content"} for message in messages),
+                        "use a tool-aware trainer for conversations with calls")
+                stream.write(encode({"messages": messages}))
+                count += 1
+        require(count, "empty chat export")
+        replay = samples(root, "sft", split=split, phase=phase, expected_sha256=pin)
+        with stage.open("rb") as stream:
+            for line, row in zip(stream, replay, strict=True):
+                require(decode(line) == {"messages": row["messages"]}, "chat projection changed")
+        content_pin = digest(stage.read_bytes())
+        with stage.open("rb") as stream, target.open("xb") as out:
+            shutil.copyfileobj(stream, out)
+    return {"schema": "robotics-teacher/chat-jsonl-v1", "origin": origins.pop(),
+            "records": count, "sha256": content_pin, "index_sha256": pin,
+            "table": f"{split}/{phase}/sft.jsonl"}

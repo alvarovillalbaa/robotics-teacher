@@ -70,6 +70,8 @@ def _sample(root, table, row, index, manifest):
             if "asset" in item:
                 pinned(Path(manifest).parent, source["attachment"])
                 anchor["attachment"] = source["attachment"]["path"]
+        if "source_row" in item:
+            anchor["record"] = item["source_row"]
         if "step" in item:
             anchor["pointer"] = f"/steps/{item['step']}"
         if "document" in item:
