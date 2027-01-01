@@ -2,7 +2,13 @@
 
 Convierte materiales que has revisado en datos para entrenar modelos de lenguaje, visión, agentes y control. Un mismo episodio puede producir ejemplos de imitación y de aprendizaje por refuerzo. Las acciones, recompensas y preferencias proceden de la fuente. Cada ejemplo conserva el identificador de origen y se puede verificar contra el índice del lote.
 
-**Versión 0.2.0 · local · Python 3.11 o posterior**. El compilador funciona sin dependencias externas, sin cuentas y sin conexión. Ningún producto personal se importa automáticamente.
+**Versión 0.3.0 · local · Python 3.11 o posterior**. El compilador funciona sin dependencias externas, sin cuentas y sin conexión. Ningún producto personal se importa automáticamente.
+
+## Demostración interactiva
+
+Ejecuta `python3 -m robotics_teacher tour` para recorrer tablas, comprobar qué ocurre al retirar el consentimiento y contrastar modelos sin conexión. El menú está en inglés. `python3 -m robotics_teacher evaluate` reproduce la evaluación independiente sobre demanda horaria de 44 centros sintéticos. En los ocho centros de prueba el error absoluto medio fue de 0,2042 kW para la regresión y 0,3474 kW para la referencia de la misma hora del día anterior. Consulta el [protocolo y sus límites](docs/evaluation.md).
+
+Usa `python3 -m examples.project_records` para proyectar solo las columnas autorizadas de una tabla en conversaciones. Con `compare ANTERIOR ACTUAL` puedes revisar un cambio de lote, detectar movimientos entre particiones y comprobar el historial desde las huellas externas. La propuesta Apache-2.0 espera revisión privada. Consulta [seguridad](SECURITY.md) y [próximos pasos](docs/roadmap.md).
 
 ## Primera prueba sin dispositivos
 

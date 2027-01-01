@@ -4,7 +4,35 @@
 
 Turn reviewed local files into traceable examples for pretraining, midtraining and posttraining. Start with a document, a measured series or a tool conversation. The default CLI runs offline with Python 3.11+ and its standard library. No device, account, model or API key is required.
 
-## Try it
+## Explore in one command
+
+```sh
+python3 -m robotics_teacher tour
+```
+
+Choose a table and trace an example to its original file, revoke consent in a disposable copy, inspect a timed audio annotation, or change the held-out seed to compare forecasts from the terminal. Press **q** to quit. The tour reads no personal files and opens no network ports.
+
+```text
+Unseen sites · test MAE in kW · smaller is better
+train_mean            1.969  ################################
+persistence           0.871  ##############
+same_hour_yesterday   0.347  ######
+ridge                 0.204  ###
+```
+
+This [forecast evaluation](docs/evaluation.md) uses 44 synthetic facilities. Eight sites are held back for testing. Run `python3 -m robotics_teacher evaluate` to reproduce the measurements without the interactive menu.
+
+## Five ways to use the compiler
+
+| Task | Inputs and trainer output |
+|---|---|
+| Prepare a language corpus | Review local manuals, code or PDF pages and export causal chunks or consecutive spans. |
+| Reuse a support knowledge base | Map selected CSV, TSV or JSONL fields into supervised conversations. Try `python3 -m examples.project_records`. |
+| Study an hourly demand series | Keep time order, forecast future values and compare independent facility groups. |
+| Curate audio or video annotations | Check reviewed time intervals and match them to the exact media digest. |
+| Audit a preference dataset | Validate explicitly ranked pairs, then check for reused prompts across train and held-out releases. |
+
+## Run the CPU showcase
 
 Run from the root of a clean checkout.
 
@@ -86,6 +114,28 @@ The optional PDF reader uses pypdf 6.14.2 in a subprocess on macOS and Linux. It
 
 ## Architecture and limits
 
+```mermaid
+flowchart LR
+  A[Local files] --> B[Consent and digest checks]
+  B --> C[Decode approved fields]
+  C --> D[Versioned recipe candidates]
+  D --> E[Partition and check overlap]
+  E --> F[Local review]
+  F --> G[Verified bundle]
+  G --> H[Trainer projection]
+  G --> I[Compare with prior releases]
+```
+
+```mermaid
+flowchart RL
+  A[Trainer row] --> B[Table and ordinal]
+  B --> C[Source ID and group]
+  C --> D[Declaration digest]
+  D --> E[Original file and record]
+  C --> F[Permission and origin]
+```
+
+
 1. `exports` turns a single selected UI export into local review files. The manifest declares checksums, license, purpose, consent and group.
 2. `adapters`, `pdf` and `timeline` decode sources. Local callers can register trusted versioned text adapters. A manifest cannot import code.
 3. `contracts` validates candidate records and compatible phases. `splits` tracks duplicate and episode boundaries. `review` can preview everything in temporary storage and report independent rejection reasons.
@@ -93,6 +143,10 @@ The optional PDF reader uses pypdf 6.14.2 in a subprocess on macOS and Linux. It
 
 Use trusted local files and one writer. Never commit generated releases. SHA-256 confirms consistency with the pin you supply. Keep the index digest separately and verify it before training. There is no signature, encryption or automatic rights verification. Opaque binaries preserve their original bytes and require a decoder. Duplicate checks cover exact and normalized cases within a release. Paraphrases, transformed images and overlap across independent releases require separate review.
 
-## Distribution
+## Integration and distribution
 
-Private review build. The supplied history has no project license. Ownership and the distribution license need owner confirmation before any open-source publication. See [dependency notices](docs/notices.md).
+- `compare OLD NEW` checks two verified versions for moved evaluation data. `export-chat` produces role/content JSONL. `export-svm` produces numeric LIBSVM regression data. See the [recipe contracts](docs/recipes.md).
+- `export-model-data` bridges a bounded training corpus into the independent [model-data ingestion API](https://github.com/alvarovillalbaa/model-data/blob/7bea491b3c633af7388913fb29f4bfa31640077d/docs/specs/ingestion-v1.md). See the [round-trip example](examples/model_data_smoke.py).
+- Read the [security policy](SECURITY.md), [development roadmap](docs/roadmap.md), [dependency notices](docs/notices.md) and [attribution](NOTICE).
+
+Version 0.3.0 remains a private review candidate. The [Apache-2.0 text](LICENSE) is a proposal for owner review. Distribution awaits confirmation of ownership, licensing and visibility.

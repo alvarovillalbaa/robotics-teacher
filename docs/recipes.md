@@ -67,3 +67,27 @@ The example points to `run-00.json#/steps/4`. For UI data the ledger also carrie
 ## Bounds
 
 A single source or attachment is limited to 64 MiB. A manifest is limited to 8 MiB and 4096 entries. JSONL output is limited to 16 MiB per row and 128 MiB combined. Decoded objects and duplicate detection consume additional memory. A TOML file is limited to 2 MiB. A timeline is limited to 8 MiB, 32 channels and 65536 samples and events. A PDF is limited to 8 MiB input, 100 pages and 2 MiB of extracted UTF-8. The reader runs with a 10-second CPU limit, a 15-second timeout and an additional address-space limit on Linux. Only process documents from trusted sources. The subprocess provides resource controls and does not sandbox file access.
+
+## Project existing records
+
+Run `python3 -m examples.project_records` to build two synthetic question/answer examples from a CSV, exclude an internal field, trace the second answer and verify an exported chat file. The same projection works for named TSV columns or a JSON object per line. Select the input format explicitly. Use `"kind":"records"`, declare the appropriate `methods` and include the following projection in a source declaration.
+
+```json
+{
+  "schema": "robotics-teacher/projection-v1",
+  "format": "csv",
+  "fields": {
+    "sft": {"question": "question", "answer": "answer"}
+  }
+}
+```
+
+A projection maps semantic field names to literal column names. No templates, expressions, executable imports or inferred labels are supported. Each declared method must have exactly the selected fields. Every row must be eligible. Missing columns, empty targets and repeated column assignments block the release. The zero-based `source_row` points to the original data record, excluding a CSV or TSV header. One record can yield multiple authorized views.
+
+| Method | Fields to select |
+|---|---|
+| `causal`, `continuation` | `text` |
+| `sft` | `question` and `answer`, or a JSONL `messages` list |
+| `dpo` | `prompt`, `chosen`, `rejected` |
+
+`export-chat BUNDLE OUTPUT --expected-sha256 PIN` emits one JSON object with a `messages` array per line. Its shape supports conversational SFT consumers that accept plain user, system and assistant turns. The command checks a complete readback against the ordered source rows. Tool traces require a tool-aware trainer and are rejected here. It defaults to train/posttraining. Use `--phase` and `--split` to select an alternative table deliberately. Review the target model’s chat template, assistant-only loss masks and token limits before training. The JSONL round trip is tested locally. No external chat model or third-party training runner was invoked.

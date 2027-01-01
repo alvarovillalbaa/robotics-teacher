@@ -1,6 +1,6 @@
 # Distribution review
 
-The original source tree and delivery history include no project license. Keep distribution private while the owner confirms rights to the code, demo material and history and chooses a project license. No third-party module, user export, media fixture from another app or external dataset is vendored in this repository.
+The original delivery tag has no project license. [Apache-2.0](../LICENSE) is included in this branch as a private proposal. Keep distribution private while the owner confirms rights to the code, demo material and history and chooses a project license. No third-party module, user export, media fixture from another app or external dataset is vendored in this repository.
 
 The default runtime uses the Python standard library. The following separately installed tools were checked against their local distribution metadata and license files during the review.
 
