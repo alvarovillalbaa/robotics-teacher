@@ -7,11 +7,14 @@ import sys
 from .common import digest
 from .compiler import build, export_model_data, verify
 from .demo import demo
+from .evaluation import evaluate, TEST_SEED
 from .exports import adapt
 from .contracts import ORIGINS
 from .showcase import showcase
 from .training import export_svm
 from .splits import SPLITS
+from .tour import tour
+from .versions import compare
 from .review import ADMISSION_ERRORS, inspect
 
 
@@ -19,6 +22,15 @@ def main():
     parser = argparse.ArgumentParser(description="Compile an explicitly authorized release locally.")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("demo", help="create synthetic sources").add_argument("path", type=Path)
+    commands.add_parser("tour", help="explore synthetic examples in this terminal")
+    versions = commands.add_parser("compare", help="check for split drift between verified bundles")
+    versions.add_argument("previous", type=Path)
+    versions.add_argument("current", type=Path)
+    versions.add_argument("--previous-pin")
+    versions.add_argument("--current-pin")
+    evaluation = commands.add_parser("evaluate", help="compare load forecasts on unseen synthetic sites")
+    evaluation.add_argument("--test-seed", type=int, default=TEST_SEED)
+    evaluation.add_argument("--output", type=Path, help="keep generated data in a new directory")
     exercise = commands.add_parser("showcase", help="run a deterministic CPU training and holdout demo")
     exercise.add_argument("--output", type=Path, help="keep demo files in a new directory")
     exercise.add_argument("--pdf", action="store_true", help="also exercise the optional pdf extra")
@@ -53,8 +65,16 @@ def main():
     bridge.add_argument("destination", type=Path)
     args = parser.parse_args()
     try:
-        if args.action == "demo":
+        if args.action == "tour":
+            tour()
+            return 0
+        if args.action == "compare":
+            result = compare(args.previous, args.current, previous_pin=args.previous_pin,
+                             current_pin=args.current_pin)
+        elif args.action == "demo":
             result = demo(args.path)
+        elif args.action == "evaluate":
+            result = evaluate(args.output, test_seed=args.test_seed)
         elif args.action == "showcase":
             result = showcase(args.output, pdf=args.pdf)
         elif args.action == "export-svm":
