@@ -41,7 +41,7 @@ def demo(path):
             value = encode(value)
         entries.append(dict(id=record, kind=kind, source_uri="synthetic:" + record,
                             group=group or record, split=split, methods=methods.split(),
-                            license="authored", consent=True, **store(name, value), **options))
+                            license="authored", consent=True, origin="synthetic", **store(name, value), **options))
 
     add("bench.md", "text", "The synthetic bench has three slots. Slot A contains a magnet.",
         "causal continuation")
@@ -77,3 +77,23 @@ def demo(path):
     data = {"schema": "robotics-teacher/release-v1", "approved_licenses": ["authored"], "sources": entries}
     (root / "release.json").write_bytes(encode(data))
     return {"sources": len(entries), "release": str(root / "release.json")}
+
+
+def synthetic_pdf(text="Synthetic guide. Check the paper hinge before assembly."):
+    """Build one uncompressed selectable page for a local extraction test."""
+    if not text.isascii() or not all(c.isalnum() or c in ". " for c in text):
+        raise ValueError("use simple ASCII test text")
+    content = f"BT /F1 11 Tf 30 180 Td ({text}) Tj ET\n".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 240] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"endstream",
+    ]
+    doc, xref = b"%PDF-1.4\n", b"xref\n0 6\n0000000000 65535 f \n"
+    for i, obj in enumerate(objects, 1):
+        xref += f"{len(doc):010d} 00000 n \n".encode()
+        doc += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+    return doc + xref + b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + str(len(doc)).encode() + b"\n%%EOF\n"

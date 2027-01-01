@@ -29,7 +29,16 @@ def chunks(text):
 
 
 def documents(kind, raw):
-    if kind in ("text", "code"):
+    if kind == "pdf":
+        from .pdf import pages
+        yield from pages(raw)
+    elif kind == "toml":
+        import tomllib
+        require(len(raw) <= 2 * 1024**2, "TOML exceeds 2 MiB")
+        document = tomllib.loads(raw.decode("utf-8"))
+        require(document, "empty TOML document")
+        yield encode(document).decode().rstrip("\n")
+    elif kind in ("text", "code"):
         yield string(raw.decode("utf-8-sig"), kind)
     elif kind == "docx":
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -51,7 +60,7 @@ def documents(kind, raw):
             require(len(header) == len(row), "mismatched tabular row")
             yield encode(dict(zip(header, row))).decode().rstrip("\n")
     else:
-        items = [decode(raw)] if kind == "json" else [decode(line) for line in raw.splitlines()]
+        items = [decode(raw)] if kind == "json" else (decode(line) for line in raw.splitlines())
         for obj in items:
             yield encode(obj).decode().rstrip("\n")
 
@@ -181,15 +190,20 @@ def episode(example):
                 "t", "observation", "action", "next_observation", "reward", "done")}}
 
 
+def window_size(spec):
+    width, horizon = spec.get("context"), spec.get("horizon")
+    require(type(width) is int and type(horizon) is int and width > 0 and horizon > 0
+            and width + horizon <= 65536, "expected positive context and horizon up to 65536 combined")
+    return width, horizon
+
+
 def signals(raw, spec):
     """Fixed non-overlapping context windows. Targets always come from later samples."""
     reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
     names = next(reader, [])
     require(len(names) > 1 and names[0] == "t" and all(c.strip() for c in names)
             and len(set(names)) == len(names), "expected t,channel1,...")
-    width, horizon = spec.get("context"), spec.get("horizon")
-    require(type(width) is int and type(horizon) is int and width > 0 and horizon > 0,
-            "positive context and horizon required")
+    width, horizon = window_size(spec)
     values, last = [], None
     for row in reader:
         require(len(row) == len(names), "bad signal width")
@@ -198,9 +212,10 @@ def signals(raw, spec):
                 "bad timestamp or non-finite signal")
         values.append(sample)
         last = sample[0]
-    for i in range(0, len(values) - width - horizon + 1, width + horizon):
-        yield "forecast", {"columns": names, "context": values[i:i + width],
-                           "target": values[i + width:i + width + horizon]}
+        if len(values) == width + horizon:
+            yield "forecast", {"columns": names, "context": values[:width],
+                               "target": values[width:]}
+            values = []
 
 
 def intervals(raw, asset):
