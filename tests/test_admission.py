@@ -115,6 +115,22 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pin mismatch"):
             inspect(self.dest, table=table, manifest=manifest)
 
+    def test_trace_checks_the_next_observation_frame(self):
+        state = {"frame_ref": "side"}
+        step = {"observation": [0], "action": [1], "t": 0, "next_observation": state,
+                "done": True, "reward": 1}
+        frame = self.src / "side.png"
+        frame.write_bytes(_png())
+        pin = {"kind": "image", "path": frame.name, "sha256": digest(frame.read_bytes())}
+        self.add("move", "episode", {"steps": [step]}, "offline_rl", frames={"side": pin})
+        build(self.file, self.dest)
+        table = "train/posttraining/offline_rl.jsonl"
+        sample = inspect(self.dest, table=table, manifest=self.file)["sample"]
+        self.assertEqual(sample["original"]["frames"], {"side": frame.name})
+        frame.write_bytes(b"edited")
+        with self.assertRaisesRegex(ValueError, "pin mismatch"):
+            inspect(self.dest, table=table, manifest=self.file)
+
     def test_explicit_reviewer_supplied_decoder(self):
         self.add("entry", "local", b"01", "causal", decoder="os.system")
         with self.assertRaisesRegex(ValueError, "unknown kind"):
@@ -137,17 +153,59 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "episode leakage"):
             build(self.file, self.dest)
 
+    def test_numeric_spellings_cannot_move_a_demonstration_to_test(self):
+        first = {"observation": [3, 0], "action": [2], "t": 0, "next_observation": [2], "done": True}
+        second = {**first, "observation": [3.0, -0.0], "action": [2.0], "t": 1}
+        self.add("train-run", "episode", {"steps": [first]}, "behavior_cloning")
+        self.add("test-run", "episode", {"steps": [second]}, "behavior_cloning", split="test")
+        with self.assertRaisesRegex(ValueError, "demonstration leakage"):
+            build(self.file, self.dest)
+        self.assertFalse(self.dest.exists())
+
+    def test_numeric_spellings_across_forecast_decoders(self):
+        self.add("events", "timeline", timeline(), "forecast", context=2, horizon=1)
+        self.add("raw", "signals", b"t,angle\n0,0\n0.1,1\n0.2,3\n", "forecast",
+                 context=2, horizon=1, split="test")
+        with self.assertRaisesRegex(ValueError, "window leakage"):
+            build(self.file, self.dest)
+
+    def repin(self, table, rows):
+        index = decode((self.dest / "index.json").read_bytes())
+        raw = b"".join(map(encode, rows))
+        (self.dest / table).write_bytes(raw)
+        index["files"][table] = digest(raw)
+        (self.dest / "index.json").write_bytes(encode(index))
+
+    def test_verifier_rejects_future_context_events(self):
+        self.add("axis", "timeline", timeline(), "forecast", context=2, horizon=1)
+        build(self.file, self.dest)
+        rows = list(samples(self.dest, "forecast"))
+        rows[0]["events"][0]["sample"] = 2  # First target, outside the two inputs.
+        self.repin("train/midtraining/forecast.jsonl", rows)
+        with self.assertRaisesRegex(ValueError, "forecast event"):
+            verify(self.dest)
+
+    def test_verifier_rechecks_episode_boundaries_and_shared_projection(self):
+        demo(self.root / "example")
+        build(self.root / "example" / "release.json", self.dest)
+        rows = list(samples(self.dest, "offline_rl"))
+        for n, change in [(0, {"done": True}), (1, {"done": False}), (1, {"step": 3}),
+                          (1, {"t": rows[0]["t"]}), (0, {"next_observation": ["gap"]}),
+                          (1, {"action": ["different BC label"]})]:
+            with self.subTest(change=change):
+                invalid = [dict(row) for row in rows]
+                invalid[n].update(change)
+                self.repin("train/posttraining/offline_rl.jsonl", invalid)
+                with self.assertRaisesRegex(ValueError, "episode"):
+                    verify(self.dest)
+
     def test_repinned_corrupt_rows(self):
         self.add("axis", "timeline", timeline(), "forecast", context=2, horizon=1)
         build(self.file, self.dest)
-        index = decode((self.dest / "index.json").read_bytes())
         key = "train/midtraining/forecast.jsonl"
         lines = list(map(decode, (self.dest / key).read_bytes().splitlines()))
         lines[0]["target"][0].append(99)
-        raw = b"".join(map(encode, lines))
-        (self.dest / key).write_bytes(raw)
-        index["files"][key] = digest(raw)
-        (self.dest / "index.json").write_bytes(encode(index))
+        self.repin(key, lines)
         with self.assertRaisesRegex(ValueError, "invalid forecast"):
             verify(self.dest)
 

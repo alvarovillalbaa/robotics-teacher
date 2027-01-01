@@ -9,6 +9,7 @@ from zipfile import BadZipFile
 
 from .common import decode, local, pinned, require
 from .compiler import _compile, build, read_manifest, verify
+from .splits import frames
 
 ADMISSION_ERRORS = (ValueError, KeyError, TypeError, OSError, EOFError, OverflowError,
                     csv.Error, BadZipFile, ParseError, wave.Error, RuntimeError)
@@ -75,6 +76,16 @@ def _sample(root, table, row, index, manifest):
             anchor["record"] = item["source_row"]
         if "step" in item:
             anchor["pointer"] = f"/steps/{item['step']}"
+            referenced = {}
+            for frame in frames(item):
+                alias = frame["id"]
+                ref = source["frames"][alias]
+                require(ref["sha256"] == frame["sha256"], "episode frame differs from manifest")
+                if alias not in referenced:
+                    pinned(Path(manifest).parent, ref)
+                    referenced[alias] = ref["path"]
+            if referenced:
+                anchor["frames"] = referenced
         if "document" in item:
             anchor.update(document=item["document"], offset=item["offset"])
         if source["kind"] == "timeline":

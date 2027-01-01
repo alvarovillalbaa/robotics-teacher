@@ -76,11 +76,26 @@ class Candidate:
                         and all(finite(v) for v in sample)
                         and (previous is None or sample[0] > previous), "invalid forecast")
                 previous = sample[0]
+            if "events" in row or "start_sample" in row:
+                start = row.get("start_sample")
+                require(type(start) is int and start >= 0 and type(row.get("events")) is list,
+                        "invalid forecast event window")
+                last = start
+                for event in row["events"]:
+                    require(type(event) is dict and type(event.get("sample")) is int
+                            and last <= event["sample"] < start + len(row["context"]),
+                            "forecast event outside ordered context")
+                    identifier(event.get("event_id"), "event id")
+                    string(event.get("text"), "event text", 4096)
+                    last = event["sample"]
         if self.method in {"sft", "visual_sft"}:
             from .adapters import chat
             list(chat({"messages": row["messages"]}))
         if self.method == "dpo":
             require(row["chosen"].strip() != row["rejected"].strip(), "identical preference pair")
+        if self.method in {"behavior_cloning", "offline_rl"}:
+            require(type(row["step"]) is int and row["step"] >= 0 and finite(row["t"]) and row["t"] >= 0,
+                    "invalid episode step or time")
         if self.method == "offline_rl":
             require(finite(row["reward"]) and type(row["done"]) is bool, "invalid RL target")
         if self.method == "visual_sft":

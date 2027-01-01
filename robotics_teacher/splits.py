@@ -22,6 +22,17 @@ def frames(row):
             yield obs["frame_ref"]
 
 
+def _numeric_key(value):
+    """Unify integral floats and integers for comparisons only, without rounding large integers."""
+    if isinstance(value, list):
+        return [_numeric_key(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _numeric_key(v) for k, v in value.items()}
+    if type(value) is float and value.is_integer():
+        return int(value)
+    return value
+
+
 def links_for(record):
     """Fingerprint observations and prompts across task views before publication."""
     key = {k: v for k, v in record.items() if k not in ("document", "offset", "step", "ordinal", "source_id", "source_row")}
@@ -32,9 +43,9 @@ def links_for(record):
         yield "asset", frame["sha256"]
     if "action" in record and "observation" in record:
         # A BC projection and an RL transition may originate from the same episode.
-        yield "demonstration", digest(encode([record["observation"], record["action"]]))
+        yield "demonstration", digest(encode(_numeric_key([record["observation"], record["action"]])))
     if "target" in record and "context" in record:
-        yield "window", digest(encode([record["context"], record["target"]]))
+        yield "window", digest(encode(_numeric_key([record["context"], record["target"]])))
     texts = [event["text"] for event in record.get("events", [])]
     if "text" in record:
         texts.append(record["text"])

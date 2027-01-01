@@ -141,6 +141,8 @@ flowchart RL
 3. `contracts` validates candidate records and compatible phases. `splits` tracks duplicate and episode boundaries. `review` can preview everything in temporary storage and report independent rejection reasons.
 4. `compiler` stages and verifies the whole bundle before publication to a new local directory. `training` checks the numeric projection against the original rows. The [recipe guide](docs/recipes.md) specifies how to choose a target and interpret its provenance.
 
+Partition checks treat `3` and `3.0` as the same number in demonstrations and forecast windows. Rows retain the original decoded values. Verification also checks forecast events against their context, episode continuity, terminal flags and agreement between imitation and offline RL views. When tracing an episode with `inspect --manifest`, the inspector reads and checks each original frame referenced by the selected row.
+
 Use trusted local files and one writer. Never commit generated releases. SHA-256 confirms consistency with the pin you supply. Keep the index digest separately and verify it before training. There is no signature, encryption or automatic rights verification. Opaque binaries preserve their original bytes and require a decoder. Duplicate checks cover exact and normalized cases within a release. Paraphrases, transformed images and overlap across independent releases require separate review.
 
 ## Integration and distribution

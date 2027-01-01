@@ -1,5 +1,6 @@
 """Offline compilation. Materialize approved methods only, publish atomically."""
 from collections import defaultdict
+from dataclasses import dataclass
 import shutil
 from contextlib import ExitStack
 import tempfile
@@ -231,6 +232,29 @@ def _table_rows(path, expected_count):
     require(number == expected_count, "count mismatch")
 
 
+@dataclass
+class _EpisodeCheck:
+    """Bounded state for verifying the ordered projections of one episode."""
+    count: int = 0
+    clock: float = -1
+    terminal: bool = False
+    next_state: str | None = None
+    projection: str = ""
+
+    def consume(self, row, method):
+        require(not self.terminal and row["step"] == self.count and row["t"] > self.clock,
+                "episode step out of sequence")
+        if self.next_state is not None:
+            require(self.next_state == digest(encode(row["observation"])), "discontinuous episode")
+        if method == "offline_rl":
+            self.next_state = digest(encode(row["next_observation"]))
+            self.terminal = row["done"]
+        self.clock = row["t"]
+        self.count += 1
+        # Compare BC and RL even when the tables occur in different file order.
+        self.projection = digest(encode([self.projection, self.clock, row["observation"], row["action"]]))
+
+
 def verify(directory, expected_sha256=None):
     """Check all bytes, counts, splits, method admissions and embedded references."""
     root = Path(directory)
@@ -253,6 +277,7 @@ def verify(directory, expected_sha256=None):
     require(set(index["rows"]) == {p for p in index["files"] if not p.startswith("assets/")},
             "invalid table inventory")
     seen, attached, owners = set(), set(), {}
+    episodes = defaultdict(_EpisodeCheck)
     for key, entry in index["sources"].items():
         identifier(key)
         require(type(entry) is dict and type(entry.get("methods")) is list
@@ -282,6 +307,8 @@ def verify(directory, expected_sha256=None):
                     method in entry["methods"] and row["ordinal"] == number and
                     placements(entry)[method] == phase, "lineage mismatch")
             Candidate(method, row).validate()
+            if method in {"behavior_cloning", "offline_rl"}:
+                episodes[row["source_id"], method].consume(row, method)
             check_links(owners, row["source_id"], split, links_for(row))
             seen.add((row["source_id"], method))
             for frame in frames(row):
@@ -295,6 +322,11 @@ def verify(directory, expected_sha256=None):
                 attached.add(obj["path"])
     require(seen == {(k, m) for k, v in index["sources"].items() for m in v["methods"]},
             "source coverage mismatch")
+    for (source_id, method), sequence in episodes.items():
+        if method == "offline_rl":
+            require(sequence.terminal, "missing terminal episode step")
+            bc = episodes.get((source_id, "behavior_cloning"))
+            require(bc is None or bc.projection == sequence.projection, "inconsistent episode projections")
     require(set(index["files"]) == attached | set(index["rows"]), "file coverage mismatch")
     return {"index_sha256": pin, "sources": len(index["sources"]), "rows": index["rows"]}
 
