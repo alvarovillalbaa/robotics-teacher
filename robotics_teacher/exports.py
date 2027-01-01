@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from .contracts import ORIGINS
 from .common import decode, digest, encode, finite, identifier, require, string
 
 
@@ -21,7 +22,7 @@ def _attachment(value, field):
     require(sep and re.fullmatch(r'data:[a-z0-9/-]+(?:;\s*codecs=[a-zA-Z0-9_.\-" ]+)?;base64', head),
             "expected embedded media data URL")
     mime = head[5:].split(";")[0]
-    media = "image" if field == "photo" else "audio"
+    media = "image" if field in ("photo", "photoAfter") else "audio"
     require(mime in FORMATS and mime.startswith(media + "/"), "unsupported attachment type")
     raw = base64.b64decode(body, validate=True)
     require(raw, "empty attachment")
@@ -52,10 +53,11 @@ def _entries(payload):
         raise ValueError("expected memory/v1 or workbench.v1")
 
 
-def adapt(source, destination, *, consent, license, group, include_media=False):
+def adapt(source, destination, *, consent, license, group, include_media=False, origin="unspecified"):
     """Create review inputs only. Never read a browser database or run training."""
     require(consent is True, "explicit --consent required")
     require(type(include_media) is bool, "invalid attachment selection")
+    require(origin in ORIGINS, "invalid origin category")
     identifier(license, "license")
     require(license.lower() not in ("unknown", "none", "unlicensed"), "invalid license")
     identifier(group, "group")
@@ -79,7 +81,7 @@ def adapt(source, destination, *, consent, license, group, include_media=False):
 
     def declare(key, kind, value, methods, **extras):
         sources.append({"id": key, "kind": kind, "methods": methods, "group": group,
-                        "consent": True, "license": license,
+                        "consent": True, "license": license, "origin": origin, "parent_sha256": fingerprint,
                         "source_uri": f"{label}:{fingerprint}#{key}",
                         **store(key + ".json", encode(value)), **extras})
 
@@ -94,7 +96,7 @@ def adapt(source, destination, *, consent, license, group, include_media=False):
             note = text if text and text.strip() else None
             prefix = fingerprint[:16] + "-" + slot
             emitted = False
-            fields = ("photo", "audio") if label == "memory/v1" else ("photo",)
+            fields = ("photo", "audio") if label == "memory/v1" else ("photo", "photoAfter")
             for field in fields:
                 if not item.get(field):
                     continue

@@ -3,33 +3,18 @@ from collections import defaultdict
 import shutil
 import tempfile
 from pathlib import Path
-import unicodedata
+import re
 
 from . import adapters
 from .common import decode, digest, encode, identifier, local, pinned, require, string
+from .contracts import Candidate, RECIPES, PHASE, ORIGINS, TextAdapter, placements
+from .splits import SPLITS, split_for, frames, links_for, source_links, check_links
+from .timeline import timeline
 
 
-PHASE = {
-    "causal": "pretraining", "media": "pretraining",
-    "forecast": "midtraining", "temporal_alignment": "midtraining",
-    "continuation": "midtraining", "alignment": "midtraining",
-    "sft": "posttraining", "visual_sft": "posttraining", "dpo": "posttraining",
-    "behavior_cloning": "posttraining", "offline_rl": "posttraining",
-}
-SPLITS = ("train", "validation", "test")
-TEXT = ("text", "code", "docx", "csv", "tsv", "json", "jsonl")
+TEXT = ("text", "code", "docx", "pdf", "toml", "csv", "tsv", "json", "jsonl")
 MEDIA = ("image", "audio", "video", "binary")
 ANNOTATED = {"chat": adapters.chat, "preference": adapters.preference, "episode": adapters.episode}
-
-
-def _split(source):
-    group = identifier(source.get("group"), "origin group")
-    choice = source.get("split")
-    if choice is not None:
-        require(choice in SPLITS, "unknown split")
-        return choice
-    bucket = int(digest(group.encode())[:8], 16) % 100
-    return "train" if bucket < 80 else ("validation" if bucket < 90 else "test")
 
 
 def _asset(out, raw, name, kind, needed):
@@ -66,17 +51,12 @@ def _transitions(root, out, source, item):
     require(set(declared) == resolved.keys(), "unused episode frame declaration")
 
 
-def _frames(row):
-    for key in ("observation", "next_observation"):
-        obs = row.get(key)
-        if isinstance(obs, dict) and "frame_ref" in obs:
-            yield obs["frame_ref"]
-
-
 def _adapt(root, out, source, raw, extra):
     kind, allowed = source["kind"], source["methods"]
     if kind in TEXT:
         yield from adapters.text_rows(adapters.documents(kind, raw))
+    elif kind == "timeline":
+        yield from timeline(raw, source)
     elif kind == "signals":
         yield from adapters.signals(raw, source)
     elif kind in MEDIA:
@@ -108,34 +88,16 @@ def _adapt(root, out, source, raw, extra):
             yield from ANNOTATED[kind](item)
     elif kind in extra:
         # A caller supplies trusted local functions mapping bytes to text documents.
-        yield from adapters.text_rows(extra[kind](raw))
+        adapter = extra[kind]
+        decoder = adapter.decode if isinstance(adapter, TextAdapter) else adapter
+        yield from adapters.text_rows(decoder(raw))
     else:
         raise ValueError(f"unknown kind {kind}")
 
 
-def _links(record):
-    """Fingerprint observations and prompts across task views before publication."""
-    key = {k: v for k, v in record.items() if k not in ("document", "offset", "step")}
-    yield "example", digest(encode(key))
-    if "asset" in record:
-        yield "asset", record["asset"]["sha256"]
-    for frame in _frames(record):
-        yield "asset", frame["sha256"]
-    texts = []
-    if "text" in record:
-        texts.append(record["text"])
-    if "prompt" in record:
-        texts.append(record["prompt"])
-    if "completion" in record:
-        texts.append(record["prompt"] + record["completion"])
-    if "messages" in record:
-        texts.extend(m["content"] for m in record["messages"] if m["role"] == "user")
-    for value in texts:
-        normalized = " ".join(unicodedata.normalize("NFC", value).casefold().split())
-        yield "text", digest(normalized.encode())
-
-
-def _compile(manifest, out, extra):
+def read_manifest(manifest):
+    require(not manifest.is_symlink() and manifest.is_file()
+            and 0 < manifest.stat().st_size <= 8 * 1024**2, "expected release manifest up to 8 MiB")
     raw = manifest.read_bytes()
     cfg = decode(raw)
     require(isinstance(cfg, dict) and cfg.get("schema") == "robotics-teacher/release-v1",
@@ -145,14 +107,25 @@ def _compile(manifest, out, extra):
     for value in licenses:
         identifier(value, "license")
     sources = cfg.get("sources")
-    require(type(sources) is list and sources and all(type(s) is dict for s in sources),
-            "expected one or more sources")
+    require(type(sources) is list and 1 <= len(sources) <= 4096 and all(type(s) is dict for s in sources),
+            "expected 1–4096 sources")
     ids = set()
     for item in sources:
         name = identifier(item.get("id"))
         require(name not in ids, "duplicate source id")
         ids.add(name)
+    return cfg, digest(raw)
+
+
+def _compile(manifest, out, extra, *, selection=None):
+    cfg, release_digest = read_manifest(manifest)
+    sources, licenses = cfg["sources"], cfg["approved_licenses"]
+    if selection is not None:
+        sources = [src for src in sources if src["id"] == selection]
+    builtin = set(TEXT) | set(MEDIA) | set(ANNOTATED) | {"signals", "timeline", "wearable"}
+    require(not builtin.intersection(extra), "cannot replace a built-in adapter")
     owners, ledger, counts = {}, {}, defaultdict(int)
+    total_bytes = 0
     for src in sorted(sources, key=lambda x: x["id"]):
         name = src["id"]
         kind = identifier(src.get("kind"), "kind")
@@ -168,34 +141,51 @@ def _compile(manifest, out, extra):
         methods = src.get("methods")
         require(type(methods) is list and methods and all(type(m) is str and m in PHASE for m in methods)
                 and len(set(methods)) == len(methods), f"invalid method release: {name}")
-        split = _split(src)
+        split = split_for(src)
+        phases = placements(src)
+        origin = src.get("origin", "unspecified")
+        require(origin in ORIGINS, "invalid origin category")
+        if "parent_sha256" in src:
+            require(re.fullmatch(r"[a-f0-9]{64}", src["parent_sha256"]), "invalid parent pin")
         content = pinned(manifest.parent, src)
-        links = {("group", src["group"]), ("origin", uri), ("asset", src["sha256"])}
+        links = set(source_links(src))
         emitted = set()
         for method, record in _adapt(manifest.parent, out, src, content, extra):
             if method not in methods:
                 continue
-            links.update(_links(record))
+            Candidate(method, record).validate()
+            links.update(links_for(record))
             emitted.add(method)
-            path = f"{split}/{PHASE[method]}/{method}.jsonl"
+            path = f"{split}/{phases[method]}/{method}.jsonl"
             sample = {"source_id": name, "ordinal": counts[path], **record}
             (out / path).parent.mkdir(parents=True, exist_ok=True)
+            serialized = encode(sample)
+            total_bytes += len(serialized)
+            require(total_bytes <= 128 * 1024**2 and len(serialized) <= 16 * 1024**2,
+                    "release exceeds 128 MiB of rows or 16 MiB per row")
             with (out / path).open("ab") as stream:
-                stream.write(encode(sample))
+                stream.write(serialized)
             counts[path] += 1
         require(set(methods) == emitted, f"{name}: incompatible or missing data for {sorted(set(methods)-emitted)}")
-        for key in sorted(links):
-            other, owner = owners.setdefault(key, (split, name))
-            require(other == split, f"{key[0]} leakage between {owner} and {name}")
+        check_links(owners, name, split, sorted(links))
         ledger[name] = {k: src[k] for k in ("kind", "group", "license", "consent", "source_uri", "sha256", "methods")}
-        ledger[name].update(split=split, declaration_sha256=digest(encode(src)))
+        version = getattr(extra.get(kind), "version", "legacy" if kind in extra else "v1")
+        if kind == "pdf":
+            version = "v1-pypdf-6.14.2"
+        ledger[name].update(split=split, declaration_sha256=digest(encode(src)), phases=phases,
+                            origin=origin, adapter_version=version,
+                            decoded=kind not in MEDIA, recipes={m: RECIPES[m].version for m in methods})
+        for key in ("episode_id", "parent_sha256"):
+            if key in src:
+                ledger[name][key] = src[key]
         if "frames" in src:
             ledger[name]["frames"] = {key: ref["sha256"] for key, ref in src["frames"].items()}
         if "attachment" in src:
             ledger[name]["attachment_sha256"] = src["attachment"]["sha256"]
+            ledger[name]["attachment_kind"] = src["attachment"]["kind"]
     files = {path.relative_to(out).as_posix(): digest(path.read_bytes())
              for path in sorted(out.rglob("*")) if path.is_file()}
-    return {"schema": "robotics-teacher/bundle-v1", "release_sha256": digest(raw),
+    return {"schema": "robotics-teacher/bundle-v1", "release_sha256": release_digest,
             "sources": ledger, "rows": dict(counts), "files": files}
 
 
@@ -221,7 +211,9 @@ def build(manifest, destination, *, text_adapters=None):
 def verify(directory, expected_sha256=None):
     """Check all bytes, counts, splits, method admissions and embedded references."""
     root = Path(directory)
-    raw = local(root, "index.json").read_bytes()
+    index_file = local(root, "index.json")
+    require(index_file.stat().st_size <= 16 * 1024**2, "index too large")
+    raw = index_file.read_bytes()
     pin = digest(raw)
     require(expected_sha256 is None or pin == expected_sha256, "index pin mismatch")
     index = decode(raw)
@@ -235,16 +227,31 @@ def verify(directory, expected_sha256=None):
         if path.is_file():
             actual.add(path.relative_to(root).as_posix())
     require(actual == set(index["files"]) | {"index.json"}, "unexpected or missing files")
-    seen, attached = set(), set()
+    require(set(index["rows"]) == {p for p in index["files"] if not p.startswith("assets/")},
+            "invalid table inventory")
+    seen, attached, owners = set(), set(), {}
+    for key, entry in index["sources"].items():
+        identifier(key)
+        require(type(entry) is dict and type(entry.get("methods")) is list
+                and entry["methods"] and all(m in PHASE for m in entry["methods"]), "invalid source")
+        require(entry["consent"] is True and entry["split"] in SPLITS and
+                identifier(entry["license"], "license").lower() not in ("unknown", "none", "unlicensed")
+                and entry.get("origin", "unspecified") in ORIGINS, "invalid source permissions")
+        if "recipes" in entry:
+            require(entry["recipes"] == {m: RECIPES[m].version for m in entry["methods"]},
+                    "unexpected recipe version")
+        check_links(owners, key, entry["split"], source_links(entry))
     for name, value in index["files"].items():
-        contents = local(root, name).read_bytes()
+        path = local(root, name)
+        require(path.stat().st_size <= 128 * 1024**2, "file too large")
+        contents = path.read_bytes()
         require(digest(contents) == value, f"content mismatch: {name}")
         if name.startswith("assets/"):
             require(name == "assets/" + value, "wrong asset name")
             continue
         split, phase, filename = name.split("/")
         method = filename.removesuffix(".jsonl")
-        require(split in SPLITS and phase == PHASE.get(method) and filename.endswith(".jsonl"),
+        require(split in SPLITS and method in RECIPES and phase in RECIPES[method].phases and filename.endswith(".jsonl"),
                 "unexpected table")
         lines = contents.splitlines()
         require(lines and len(lines) == index["rows"].get(name), "count mismatch")
@@ -252,9 +259,12 @@ def verify(directory, expected_sha256=None):
             row = decode(line)
             entry = index["sources"][row["source_id"]]
             require(entry["split"] == split and entry["consent"] is True and
-                    method in entry["methods"] and row["ordinal"] == number, "lineage mismatch")
+                    method in entry["methods"] and row["ordinal"] == number and
+                    placements(entry)[method] == phase, "lineage mismatch")
+            Candidate(method, row).validate()
+            check_links(owners, row["source_id"], split, links_for(row))
             seen.add((row["source_id"], method))
-            for frame in _frames(row):
+            for frame in frames(row):
                 require(frame["sha256"] == entry["frames"][frame["id"]] and
                         frame["sha256"] == index["files"].get(frame["path"]), "frame mismatch")
                 attached.add(frame["path"])
@@ -289,12 +299,14 @@ def export_model_data(directory, destination):
     return {"records": len(result), "sha256": digest(data)}
 
 
-def samples(directory, method, *, split="train", expected_sha256=None):
+def samples(directory, method, *, split="train", phase=None, expected_sha256=None):
     """Yield one verified view. A caller must explicitly request evaluation data."""
     require(split in SPLITS and method in PHASE, "unknown view")
     root = Path(directory)
     verify(root, expected_sha256)
-    table = local(root, f"{split}/{PHASE[method]}/{method}.jsonl")
+    phase = PHASE[method] if phase is None else phase
+    require(phase in RECIPES[method].phases, "unknown phase")
+    table = local(root, f"{split}/{phase}/{method}.jsonl")
     with table.open("rb") as stream:
         for line in stream:
             yield decode(line)

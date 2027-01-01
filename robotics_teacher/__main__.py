@@ -1,17 +1,15 @@
 """Local CLI. The exit code indicates whether the whole operation succeeded."""
 import argparse
-import csv
 import json
 from pathlib import Path
 import sys
-import wave
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
 
 from .common import digest
 from .compiler import build, export_model_data, verify
 from .demo import demo
 from .exports import adapt
+from .contracts import ORIGINS
+from .review import ADMISSION_ERRORS, inspect
 
 
 def main():
@@ -25,6 +23,13 @@ def main():
     adapter.add_argument("--license", required=True)
     adapter.add_argument("--group", required=True)
     adapter.add_argument("--include-media", action="store_true")
+    adapter.add_argument("--origin", choices=ORIGINS, default="unspecified")
+    review = commands.add_parser("inspect", help="preview a manifest or trace a verified bundle")
+    review.add_argument("path", type=Path)
+    review.add_argument("--table", help="exact table path in the index")
+    review.add_argument("--row", type=int, default=0, help="zero-based ordinal")
+    review.add_argument("--manifest", type=Path, help="check original source on a bundle probe")
+    review.add_argument("--expected-sha256")
     commands.add_parser("fingerprint", help="pin one file").add_argument("path", type=Path)
     compile_cmd = commands.add_parser("build", help="compile a new bundle")
     compile_cmd.add_argument("manifest", type=Path)
@@ -41,7 +46,10 @@ def main():
             result = demo(args.path)
         elif args.action == "adapt":
             result = adapt(args.export, args.destination, consent=args.consent, license=args.license,
-                           group=args.group, include_media=args.include_media)
+                           group=args.group, include_media=args.include_media, origin=args.origin)
+        elif args.action == "inspect":
+            result = inspect(args.path, table=args.table, row=args.row, manifest=args.manifest,
+                             expected_sha256=args.expected_sha256)
         elif args.action == "fingerprint":
             result = {"sha256": digest(args.path.read_bytes())}
         elif args.action == "build":
@@ -51,8 +59,9 @@ def main():
         else:
             result = export_model_data(args.bundle, args.destination)
         print(json.dumps(result, indent=2, sort_keys=True))
-    except (ValueError, KeyError, TypeError, OSError, EOFError, OverflowError, csv.Error,
-            BadZipFile, ParseError, wave.Error, RuntimeError) as error:
+        if result.get("ok") is False:
+            return 2
+    except ADMISSION_ERRORS as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 2
     return 0
