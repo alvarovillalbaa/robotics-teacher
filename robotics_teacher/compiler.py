@@ -1,12 +1,13 @@
 """Offline compilation. Materialize approved methods only, publish atomically."""
 from collections import defaultdict
 import shutil
+from contextlib import ExitStack
 import tempfile
 from pathlib import Path
 import re
 
 from . import adapters
-from .common import decode, digest, encode, identifier, local, pinned, require, string
+from .common import decode, digest, encode, file_digest, identifier, local, pinned, require, string
 from .contracts import Candidate, RECIPES, PHASE, ORIGINS, TextAdapter, placements
 from .splits import SPLITS, split_for, frames, links_for, source_links, check_links
 from .timeline import timeline
@@ -120,11 +121,15 @@ def read_manifest(manifest):
     return cfg, digest(raw)
 
 
-def _compile(manifest, out, extra, *, selection=None):
-    cfg, release_digest = read_manifest(manifest)
+def _compile(manifest, out, extra, *, config=None):
+    cfg, release_digest = read_manifest(manifest) if config is None else config
+    with ExitStack() as stack:
+        return _materialize(manifest, out, extra, cfg, release_digest, stack)
+
+
+def _materialize(manifest, out, extra, cfg, release_digest, stack):
     sources, licenses = cfg["sources"], cfg["approved_licenses"]
-    if selection is not None:
-        sources = [src for src in sources if src["id"] == selection]
+    streams = {}
     builtin = set(TEXT) | set(MEDIA) | set(ANNOTATED) | {"signals", "timeline", "wearable", "records"}
     require(not builtin.intersection(extra), "cannot replace a built-in adapter")
     owners, ledger, counts = {}, {}, defaultdict(int)
@@ -162,13 +167,14 @@ def _compile(manifest, out, extra, *, selection=None):
             emitted.add(method)
             path = f"{split}/{phases[method]}/{method}.jsonl"
             sample = {"source_id": name, "ordinal": counts[path], **record}
-            (out / path).parent.mkdir(parents=True, exist_ok=True)
+            if path not in streams:
+                (out / path).parent.mkdir(parents=True, exist_ok=True)
+                streams[path] = stack.enter_context((out / path).open("xb"))
             serialized = encode(sample)
             total_bytes += len(serialized)
             require(total_bytes <= 128 * 1024**2 and len(serialized) <= 16 * 1024**2,
                     "release exceeds 128 MiB of rows or 16 MiB per row")
-            with (out / path).open("ab") as stream:
-                stream.write(serialized)
+            streams[path].write(serialized)
             counts[path] += 1
         require(set(methods) == emitted, f"{name}: incompatible or missing data for {sorted(set(methods)-emitted)}")
         check_links(owners, name, split, sorted(links))
@@ -187,7 +193,8 @@ def _compile(manifest, out, extra, *, selection=None):
         if "attachment" in src:
             ledger[name]["attachment_sha256"] = src["attachment"]["sha256"]
             ledger[name]["attachment_kind"] = src["attachment"]["kind"]
-    files = {path.relative_to(out).as_posix(): digest(path.read_bytes())
+    stack.close()
+    files = {path.relative_to(out).as_posix(): file_digest(path)
              for path in sorted(out.rglob("*")) if path.is_file()}
     return {"schema": "robotics-teacher/bundle-v1", "release_sha256": release_digest,
             "sources": ledger, "rows": dict(counts), "files": files}
@@ -210,6 +217,18 @@ def build(manifest, destination, *, text_adapters=None):
     finally:
         if stage.exists():
             shutil.rmtree(stage)
+
+
+def _table_rows(path, expected_count):
+    require(type(expected_count) is int and expected_count > 0, "count mismatch")
+    number = 0
+    with path.open("rb") as stream:
+        while line := stream.readline(16 * 1024**2 + 1):
+            require(len(line) <= 16 * 1024**2, "oversized row")
+            require(number < expected_count, "count mismatch")
+            yield number, decode(line)
+            number += 1
+    require(number == expected_count, "count mismatch")
 
 
 def verify(directory, expected_sha256=None):
@@ -248,8 +267,7 @@ def verify(directory, expected_sha256=None):
     for name, value in index["files"].items():
         path = local(root, name)
         require(path.stat().st_size <= 128 * 1024**2, "file too large")
-        contents = path.read_bytes()
-        require(digest(contents) == value, f"content mismatch: {name}")
+        require(file_digest(path) == value, f"content mismatch: {name}")
         if name.startswith("assets/"):
             require(name == "assets/" + value, "wrong asset name")
             continue
@@ -257,10 +275,8 @@ def verify(directory, expected_sha256=None):
         method = filename.removesuffix(".jsonl")
         require(split in SPLITS and method in RECIPES and phase in RECIPES[method].phases and filename.endswith(".jsonl"),
                 "unexpected table")
-        lines = contents.splitlines()
-        require(lines and len(lines) == index["rows"].get(name), "count mismatch")
-        for number, line in enumerate(lines):
-            row = decode(line)
+        for number, row in _table_rows(path, index["rows"].get(name)):
+            require(type(row) is dict and type(row.get("ordinal")) is int, "invalid row")
             entry = index["sources"][row["source_id"]]
             require(entry["split"] == split and entry["consent"] is True and
                     method in entry["methods"] and row["ordinal"] == number and
@@ -283,14 +299,16 @@ def verify(directory, expected_sha256=None):
     return {"index_sha256": pin, "sources": len(index["sources"]), "rows": index["rows"]}
 
 
-def export_model_data(directory, destination):
+def export_model_data(directory, destination, *, expected_sha256=None):
     """Bridge the training text only to model_data.ingest's bounded JSONL input."""
     root = Path(directory)
-    verify(root)
+    verified = verify(root, expected_sha256)
     sources = decode(local(root, "index.json").read_bytes())["sources"]
     result, origins = [], set()
-    for line in local(root, "train/pretraining/causal.jsonl").read_bytes().splitlines():
-        row = decode(line)
+    table = "train/pretraining/causal.jsonl"
+    count = verified["rows"].get(table, 0)
+    require(2 <= count <= 128, "outside model-data limits")
+    for _, row in _table_rows(local(root, table), count):
         key = row["source_id"]
         source = sources[key]
         origins.add(source.get("origin", "unspecified"))

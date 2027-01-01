@@ -220,3 +220,31 @@ class AdmissionTests(unittest.TestCase):
         from robotics_teacher import export_model_data
         with self.assertRaisesRegex(ValueError, "one origin"):
             export_model_data(self.dest, self.root / "training")
+
+    def test_verify_streams_tables_and_assets(self):
+        from unittest.mock import patch
+        self.add("audio", "binary", b"raw", "media")
+        self.add("records", "text", b"Reference", "causal")
+        build(self.file, self.dest)
+        original = Path.read_bytes
+
+        def guarded(path):
+            if path.name != "index.json":
+                raise AssertionError("whole-file table or media read")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", guarded):
+            result = verify(self.dest)
+            self.assertEqual(result["sources"], 2)
+
+    def test_model_data_requires_supplied_pin(self):
+        from robotics_teacher import export_model_data
+        self.add("one", "text", b"Reference one", "causal")
+        self.add("two", "text", b"Reference two", "causal")
+        report = build(self.file, self.dest)
+        output = self.root / "train.jsonl"
+        with self.assertRaisesRegex(ValueError, "index pin"):
+            export_model_data(self.dest, output, expected_sha256="0"*64)
+        self.assertFalse(output.exists())
+        self.assertEqual(export_model_data(self.dest, output,
+                                          expected_sha256=report["index_sha256"])["records"], 2)

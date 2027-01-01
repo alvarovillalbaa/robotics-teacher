@@ -35,14 +35,15 @@ def _summary(sources, rows, rejected):
     }
 
 
-def _diagnose(manifest, sources, error):
+def _diagnose(manifest, cfg, pin, error):
     """Report each independent rejection, never publish a partially valid release."""
     failures, admitted, rows = [], {}, Counter()
-    for source in sources:
+    for source in cfg["sources"]:
         name = source["id"]
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                index = _compile(manifest, Path(tmp), {}, selection=name)
+                selected = {**cfg, "sources": [source]}
+                index = _compile(manifest, Path(tmp), {}, config=(selected, pin))
                 admitted.update(index["sources"])
                 rows.update(index["rows"])
         except ADMISSION_ERRORS as exc:
@@ -87,13 +88,13 @@ def inspect(path, *, table=None, row=0, manifest=None, expected_sha256=None):
     """Accept an existing bundle or compile a preview under a temporary directory."""
     path = Path(path)
     if path.is_file():
-        cfg, _ = read_manifest(path)
+        cfg, pin = read_manifest(path)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "preview"
             try:
                 build(path, root)
             except ADMISSION_ERRORS as error:
-                return _diagnose(path, cfg["sources"], error)
+                return _diagnose(path, cfg, pin, error)
             return inspect(root, table=table, row=row, manifest=path, expected_sha256=expected_sha256)
     result = verify(path, expected_sha256)
     index = decode(local(path, "index.json").read_bytes())

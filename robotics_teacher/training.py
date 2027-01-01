@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from .common import decode, digest, finite, local, require
+from .common import decode, file_digest, finite, local, require
 from .compiler import samples
 
 
@@ -50,13 +50,13 @@ def read_svm(bundle, path, *, expected_sha256, split="train", expected_index=Non
     source = Path(path)
     require(source.is_file() and not source.is_symlink() and source.stat().st_size <= 128 * 1024**2,
             "expected a local LIBSVM file up to 128 MiB")
-    data = source.read_bytes()
-    require(digest(data) == expected_sha256, "LIBSVM pin mismatch")
+    require(file_digest(source) == expected_sha256, "LIBSVM pin mismatch")
     rows = samples(bundle, "behavior_cloning", split=split, expected_sha256=expected_index)
-    for expected, line in zip(_numeric(rows), data.splitlines(), strict=True):
-        parsed = _parse(line)
-        require(parsed == expected, "LIBSVM row differs from projected observation/action")
-        yield parsed
+    with source.open("rb") as stream:
+        for expected, line in zip(_numeric(rows), stream, strict=True):
+            parsed = _parse(line)
+            require(parsed == expected, "LIBSVM row differs from projected observation/action")
+            yield parsed
 
 
 def export_svm(bundle, destination, *, split="train", expected_index=None):
@@ -81,14 +81,14 @@ def export_svm(bundle, destination, *, split="train", expected_index=None):
                 length += stream.write((" ".join(row) + "\n").encode("ascii"))
                 count += 1
                 require(length <= 128 * 1024**2, "LIBSVM file too large")
-        pin = digest(stage.read_bytes())
+        pin = file_digest(stage)
         require(count and sum(1 for _ in read_svm(bundle, stage, expected_sha256=pin, split=split,
                                                 expected_index=expected_index)) == count, "size mismatch")
         with stage.open("rb") as source, target.open("xb") as out:
             shutil.copyfileobj(source, out)
     return {"schema": "robotics-teacher/libsvm-v1", "origin": origins.pop(), "sha256": pin, "records": count,
             "features": width, "targets": 1, "table": table,
-            "index_sha256": digest(index), "table_sha256": decode(index)["files"][table]}
+            "index_sha256": file_digest(local(Path(bundle), "index.json")), "table_sha256": decode(index)["files"][table]}
 
 
 def train_regression(train, validation):
@@ -149,7 +149,7 @@ def export_chat(bundle, destination, *, split="train", phase="posttraining", exp
         with stage.open("rb") as stream:
             for line, row in zip(stream, replay, strict=True):
                 require(decode(line) == {"messages": row["messages"]}, "chat projection changed")
-        content_pin = digest(stage.read_bytes())
+        content_pin = file_digest(stage)
         with stage.open("rb") as stream, target.open("xb") as out:
             shutil.copyfileobj(stream, out)
     return {"schema": "robotics-teacher/chat-jsonl-v1", "origin": origins.pop(),

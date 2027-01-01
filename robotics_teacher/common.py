@@ -32,6 +32,11 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def encode(obj):
     return (json.dumps(obj, sort_keys=True, ensure_ascii=False,
                        separators=(",", ":"), allow_nan=False) + "\n").encode()

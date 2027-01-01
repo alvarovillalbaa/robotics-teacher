@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from .common import digest
+from .common import file_digest
 from .compiler import build, export_model_data, verify
 from .demo import demo
 from .evaluation import evaluate, TEST_SEED
@@ -69,6 +69,7 @@ def main():
     bridge = commands.add_parser("export-model-data", help="export training corpus for model_data.ingest")
     bridge.add_argument("bundle", type=Path)
     bridge.add_argument("destination", type=Path)
+    bridge.add_argument("--expected-sha256")
     args = parser.parse_args()
     try:
         if args.action == "tour":
@@ -95,13 +96,13 @@ def main():
             result = inspect(args.path, table=args.table, row=args.row, manifest=args.manifest,
                              expected_sha256=args.expected_sha256)
         elif args.action == "fingerprint":
-            result = {"sha256": digest(args.path.read_bytes())}
+            result = {"sha256": file_digest(args.path)}
         elif args.action == "build":
             result = build(args.manifest, args.destination)
         elif args.action == "verify":
             result = verify(args.bundle, args.expected_sha256)
         else:
-            result = export_model_data(args.bundle, args.destination)
+            result = export_model_data(args.bundle, args.destination, expected_sha256=args.expected_sha256)
         print(json.dumps(result, indent=2, sort_keys=True))
         if result.get("ok") is False:
             return 2
